@@ -188,7 +188,9 @@ Two subtleties that the top-of-file formula hides:
    ```
 
    Other statuses you may see: `created` (a fresh token *is* included), `unchanged`,
-   `noGestixiUser`, `noGestixiIds`, `notLoggedIn`.
+   `noGestixiUser`, `noGestixiIds`, `notLoggedIn`. The official app also has messages for
+   `tooSoon` (likely a rate limit on forced refreshes) and `gestixiApiError` (the turnstile
+   back end did not answer); these two have not been observed directly.
 
    So to actually *obtain* a usable token for your own generator you must force a new one:
 

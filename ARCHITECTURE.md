@@ -40,11 +40,11 @@ All under `android/app/src/main/java/fr/ywc/app/`:
 
 | File | Responsibility |
 |------|----------------|
-| `QrCode.kt` | Pure functions: `boundary(nowMs)`, `payload(gestixiId, token, nowMs)`, `sha256Hex`, and ZXing bitmap `render`. No Android state beyond `Bitmap`. This is the part covered by unit tests. |
+| `QrCode.kt` | Pure functions: `boundary(nowMs)`, `payload(gestixiId, token, nowMs)`, `zeroPayload(gestixiId)` (placeholder when there is no token), `sha256Hex`, and ZXing bitmap `render`. No Android state beyond `Bitmap`. This is the part covered by unit tests. |
 | `DdpClient.kt` | One WebSocket = one `DdpClient`. Connect handshake, ping/pong, `call(method, vararg params)` returning the Meteor `result`. Also **captures the auto-published `users` collection** so the repo can read the logged-in user's profile (`awaitUserDoc`). |
-| `ArkoseRepository.kt` | All backend logic + encrypted persistence. Login, resume-token rotation, QR token acquisition/rotation, clock sync. The only stateful/secret-holding class. |
-| `MainViewModel.kt` | `UiState` + the foreground sync loop. Owns *when* syncs happen; delegates *what* to the repo. |
-| `MainActivity.kt` | Compose UI: login screen and QR screen. Drives the 200 ms countdown tick and max-brightness/keep-screen-on while the QR is shown. |
+| `ArkoseRepository.kt` | All backend logic + encrypted persistence. Login, resume-token rotation, QR token acquisition/rotation, clock sync. The only stateful/secret-holding class. `login`/`sync` return a one-line, user-facing description of what happened (server `status` values translated by `describeStatus`). |
+| `MainViewModel.kt` | `UiState` + the foreground sync loop. Owns *when* syncs happen; delegates *what* to the repo. Puts the repo's outcome message in `UiState.info`. |
+| `MainActivity.kt` | Compose UI: login screen and QR screen. Drives the 200 ms countdown tick and max-brightness/keep-screen-on while the QR is shown. The QR screen shows the last sync outcome and time, a collapsible help text for the buttons, and confirmation dialogs for "New token" and "Log out". |
 
 `android/app/src/test/.../QrCodeTest.kt` checks `boundary`/`payload` against reference
 values computed independently (Python `hashlib`). Keep these green — they're the guard on
@@ -113,6 +113,19 @@ sync is older than 30 min (or there are no credentials yet), then every 30 min, 
 after 1 min on failure. The QR keeps generating from cached credentials regardless of
 network. Backgrounding cancels the loop. Login and the "Sync"/"New token" buttons sync on
 demand.
+
+## What the QR screen shows
+
+- **A token is held:** the rotating code, a 10 s countdown, and below the buttons the outcome
+  of the last sync (`UiState.info`, e.g. "token still valid until …", "server did not issue a
+  new token (tooSoon)…") plus the last sync time. A forced refresh that returns no token is
+  reported there; before, it was silently ignored.
+- **No token** (first fetch failed, no `gestixiIds`, …): a **zeroed placeholder** QR,
+  `{gestixiId or "null"}-<64 zeros>-arkose+`, mirroring the official app's zeroed code, with
+  a note that it won't open the turnstile. The exact payload of the official placeholder is
+  unverified; adjust `QrCode.zeroPayload` if a scan shows otherwise.
+- The app never switches a held token to the placeholder by itself: the server's answers
+  don't reveal whether another app has invalidated our token.
 
 ## Gotchas for the next change
 

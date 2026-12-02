@@ -11,7 +11,9 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.io.IOException
+import java.text.DateFormat
 import java.time.Instant
+import java.util.Date
 import java.util.concurrent.TimeUnit
 
 data class QrCredentials(val gestixiId: String, val token: String)
@@ -42,6 +44,9 @@ class ArkoseRepository(context: Context) {
     val isLoggedIn: Boolean
         get() = prefs.getString(K_RESUME, null) != null || prefs.getString(K_DIGEST, null) != null
 
+    /** The gym-access id, known even when no usable QR token is held. */
+    val gestixiId: String? get() = prefs.getString(K_GESTIXI, null)
+
     val credentials: QrCredentials?
         get() {
             val id = prefs.getString(K_GESTIXI, null) ?: return null
@@ -55,7 +60,7 @@ class ArkoseRepository(context: Context) {
     val lastSyncMs: Long get() = prefs.getLong(K_LAST_SYNC, 0L)
 
     /** First login with email + password. */
-    suspend fun login(email: String, password: String) = withContext(Dispatchers.IO) {
+    suspend fun login(email: String, password: String): String = withContext(Dispatchers.IO) {
         val digest = QrCode.sha256Hex(password)
         DdpClient(http).use { ddp ->
             ddp.connect()
@@ -78,12 +83,13 @@ class ArkoseRepository(context: Context) {
      * refreshes the QR credentials. [forceNewQrToken] asks the backend for a brand new
      * QR token.
      */
-    suspend fun sync(forceNewQrToken: Boolean = false) = withContext(Dispatchers.IO) {
+    suspend fun sync(forceNewQrToken: Boolean = false): String = withContext(Dispatchers.IO) {
         DdpClient(http).use { ddp ->
             ddp.connect()
-            syncClock(ddp)
-            authenticate(ddp)
-            refreshQr(ddp, forceNewQrToken)
+            val clock = syncClock(ddp)
+            val auth = authenticate(ddp)
+            val qr = refreshQr(ddp, forceNewQrToken)
+            listOfNotNull(auth, qr, clock).joinToString("\n")
         }
     }
 
@@ -98,7 +104,9 @@ class ArkoseRepository(context: Context) {
 
     // --- Authentication / resume-token rotation -------------------------------------
 
-    private suspend fun authenticate(ddp: DdpClient) {
+    /** Returns a user-facing note when something other than a plain session resume happened. */
+    private suspend fun authenticate(ddp: DdpClient): String? {
+        var note: String? = null
         var ok = false
         prefs.getString(K_RESUME, null)?.let { resume ->
             try {
@@ -115,6 +123,7 @@ class ArkoseRepository(context: Context) {
             if (email == null || digest == null) throw ReauthRequiredException("Session expired")
             try {
                 saveSession(ddp.call("login", passwordParams(email, digest)))
+                note = "The server ended the previous session; logged in again with the saved password."
             } catch (e: DdpException) {
                 // Password changed or account locked: forget it, ask the user again.
                 prefs.edit { remove(K_DIGEST) }
@@ -128,6 +137,7 @@ class ArkoseRepository(context: Context) {
                 .onSuccess { Log.i(TAG, "Resume token rotated") }
                 .onFailure { Log.w(TAG, "getNewToken failed", it) }
         }
+        return note
     }
 
     /** Same selector as the official app: trimmed + lowercased; `username` if there is no '@'. */
@@ -162,7 +172,8 @@ class ArkoseRepository(context: Context) {
     // was issued, `token` + `expirationDate`. `gestixiId` is NOT in the result — it comes
     // from the user's own profile (`profile.gestixiIds`), which the server auto-publishes.
 
-    private suspend fun refreshQr(ddp: DdpClient, forceNew: Boolean) {
+    /** Returns a one-line, user-facing description of what happened to the QR token. */
+    private suspend fun refreshQr(ddp: DdpClient, forceNew: Boolean): String {
         val gestixiId = resolveGestixiId(ddp)
             ?: throw IOException(
                 "This account has no gym-access id yet. Open the official Arkose+ app once " +
@@ -189,15 +200,46 @@ class ArkoseRepository(context: Context) {
 
         // A result with no `token` (status "unchanged"/"canChange"/…) means keep what we
         // have. On first setup `obtainInitialToken` guarantees a token or throws.
-        if (result != null && hasToken(result)) {
-            storeQr(result, gestixiId)
+        val issued = result != null && hasToken(result)
+        if (issued) {
+            storeQr(result!!, gestixiId)
         } else {
             prefs.edit {
                 putString(K_GESTIXI, gestixiId)
                 putLong(K_LAST_SYNC, System.currentTimeMillis())
             }
         }
+
+        val status = result?.optString("status").orEmpty()
+        return when {
+            forceNew && issued ->
+                "The server issued a new QR token. The official app's code (if any) no longer works."
+            forceNew ->
+                "The server did not issue a new token (${describeStatus(status)}). Still showing the current code."
+            cached == null ->
+                "Got a QR token for this account. If the official app was in use, its code no longer works."
+            expiringSoon && issued -> "QR token was close to expiry and has been renewed."
+            expiringSoon ->
+                "QR token is close to expiry but the server kept it (${describeStatus(status)})."
+            else -> "QR token still valid until ${formatDate(expiry)}; nothing to change."
+        }
     }
+
+    /** Human-readable meaning of the `status` field returned by the QR methods. */
+    private fun describeStatus(status: String): String = when (status) {
+        "" -> "no status given"
+        "unchanged" -> "unchanged: the current token stays valid"
+        "canChange" -> "a token already exists"
+        "tooSoon" -> "too soon since the last new token, try again later"
+        "notLoggedIn" -> "the server considers this session logged out"
+        "noGestixiUser", "noGestixiIds" -> "no gym-access account is linked"
+        "gestixiApiError" -> "the turnstile system did not answer"
+        else -> "status \"$status\""
+    }
+
+    private fun formatDate(ms: Long): String =
+        if (ms == 0L) "an unknown date"
+        else DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(ms))
 
     /**
      * First-time acquisition. `createQrCodeTokenIfNotExists` only returns a token when it
@@ -259,16 +301,21 @@ class ArkoseRepository(context: Context) {
 
     // --- Clock ----------------------------------------------------------------------
 
-    private suspend fun syncClock(ddp: DdpClient) {
+    /** Returns a user-facing note when the phone clock is noticeably off, else null. */
+    private suspend fun syncClock(ddp: DdpClient): String? =
         runCatching {
             val t0 = System.currentTimeMillis()
-            val server = parseDate(ddp.call("_layout.getServerDateNow")) ?: return
+            val server = parseDate(ddp.call("_layout.getServerDateNow")) ?: return@runCatching null
             val t1 = System.currentTimeMillis()
             val offset = server - (t0 + t1) / 2
             // Ignore absurd values (e.g. if the method returns something unexpected).
-            if (kotlin.math.abs(offset) < 24 * 3600_000L) prefs.edit { putLong(K_OFFSET, offset) }
-        }.onFailure { Log.w(TAG, "getServerDateNow failed", it) }
-    }
+            if (kotlin.math.abs(offset) >= 24 * 3600_000L) return@runCatching null
+            prefs.edit { putLong(K_OFFSET, offset) }
+            if (kotlin.math.abs(offset) >= CLOCK_NOTE_THRESHOLD_MS)
+                "Phone clock is %.1f s %s the server; the QR uses server time."
+                    .format(kotlin.math.abs(offset) / 1000.0, if (offset > 0) "behind" else "ahead of")
+            else null
+        }.onFailure { Log.w(TAG, "getServerDateNow failed", it) }.getOrNull()
 
     /** Accepts `{"$date": ms}`, epoch ms numbers and ISO-8601 strings. */
     private fun parseDate(v: Any?): Long? = when (v) {
@@ -283,6 +330,7 @@ class ArkoseRepository(context: Context) {
         private const val RENEW_RESUME_BEFORE_MS = 30L * 24 * 3600_000 // Meteor default lifetime is 90 days
         private const val QR_VALIDITY_MS = 180L * 24 * 3600_000 // server config: qrCodeTokenDaysValidity = 180
         private const val RENEW_QR_BEFORE_MS = 7L * 24 * 3600_000 // rotate a week before expiry
+        private const val CLOCK_NOTE_THRESHOLD_MS = 2_000L // mention clock drift above this
 
         // Params the official Arkose+ app sends with the QR methods.
         private const val GROUP_SLUG = "arkose"

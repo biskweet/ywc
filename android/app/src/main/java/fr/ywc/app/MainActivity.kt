@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
@@ -45,9 +48,12 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import java.text.DateFormat
+import java.util.Date
 
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
@@ -148,44 +154,115 @@ private fun QrScreen(
     }
     val boundary = QrCode.boundary(now)
     val creds = state.credentials
-    // Recomputed only when the 10 s window (or the token) changes.
-    val bitmap = remember(creds, boundary) {
-        creds?.let { QrCode.render(QrCode.payload(it.gestixiId, it.token, now)).asImageBitmap() }
+    // Recomputed only when the 10 s window (or the token) changes. Without a token we
+    // show a zeroed placeholder code, like the official app.
+    val bitmap = remember(creds, state.gestixiId, if (creds != null) boundary else 0L) {
+        val content = creds?.let { QrCode.payload(it.gestixiId, it.token, now) }
+            ?: QrCode.zeroPayload(state.gestixiId)
+        QrCode.render(content).asImageBitmap()
     }
     val msLeft = (boundary * 1000 - now).coerceIn(0, QrCode.WINDOW_MS)
 
+    var confirmNewToken by remember { mutableStateOf(false) }
+    var confirmLogout by remember { mutableStateOf(false) }
+    var showHelp by rememberSaveable { mutableStateOf(false) }
+    val small = MaterialTheme.typography.bodySmall
+
     Column(
-        Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+        Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Text(state.email ?: "", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(16.dp))
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap,
-                contentDescription = "Gym entry QR code",
-                filterQuality = FilterQuality.None,
-                modifier = Modifier.fillMaxWidth().aspectRatio(1f).background(Color.White).padding(12.dp),
-            )
-            Spacer(Modifier.height(12.dp))
+        Image(
+            bitmap = bitmap,
+            contentDescription = if (creds != null) "Gym entry QR code" else "Placeholder QR code (no token)",
+            filterQuality = FilterQuality.None,
+            modifier = Modifier.fillMaxWidth().aspectRatio(1f).background(Color.White).padding(12.dp),
+        )
+        Spacer(Modifier.height(12.dp))
+        if (creds != null) {
             LinearProgressIndicator(
                 progress = { msLeft.toFloat() / QrCode.WINDOW_MS },
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text("New code in ${(msLeft + 999) / 1000} s", style = MaterialTheme.typography.bodySmall)
+            Text("New code in ${(msLeft + 999) / 1000} s", style = small)
         } else {
-            CircularProgressIndicator()
-            Text("Fetching your QR token…")
+            Text(
+                if (state.busy) "Fetching your QR token…"
+                else "No QR token: this placeholder code will not open the turnstile. Press Sync to try again.",
+                style = small, textAlign = TextAlign.Center,
+            )
         }
         Spacer(Modifier.height(16.dp))
-        if (state.busy) Text("Syncing…", style = MaterialTheme.typography.bodySmall)
-        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (state.busy) Text("Syncing…", style = small)
+        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
+        state.info?.let { Text(it, style = small, textAlign = TextAlign.Center) }
+        if (state.lastSyncMs != 0L) {
+            Text(
+                "Last sync: " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                    .format(Date(state.lastSyncMs)),
+                style = small, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = { onRefresh(false) }, enabled = !state.busy) { Text("Sync") }
-            TextButton(onClick = { onRefresh(true) }, enabled = !state.busy) { Text("New token") }
-            TextButton(onClick = onLogout) { Text("Log out") }
+            TextButton(onClick = { confirmNewToken = true }, enabled = !state.busy) { Text("New token") }
+            TextButton(onClick = { confirmLogout = true }) { Text("Log out") }
         }
+        TextButton(onClick = { showHelp = !showHelp }) {
+            Text(if (showHelp) "Hide help" else "What do these buttons do?", style = small)
+        }
+        if (showHelp) {
+            Text(
+                "The code changes every 10 s and is computed on this phone, so it works offline.\n\n" +
+                    "Sync: checks in with the server now (the app also does this every 30 min " +
+                    "while open). It corrects the clock, keeps you logged in and renews the QR " +
+                    "token only if it is close to expiry. Your current code keeps working.\n\n" +
+                    "New token: asks the server for a brand-new QR token. Only one app can hold a " +
+                    "working token per account, so the official Arkose+ app's code stops working.\n\n" +
+                    "Log out: forgets your session, saved password and QR token on this phone.",
+                style = small,
+            )
+        }
+    }
+
+    if (confirmNewToken) {
+        AlertDialog(
+            onDismissRequest = { confirmNewToken = false },
+            title = { Text("Get a new QR token?") },
+            text = {
+                Text(
+                    "Use this if your current code is refused at the turnstile. The server " +
+                        "keeps only one working token per account: the official Arkose+ app's " +
+                        "code (and any older code here) will stop working. If you open the " +
+                        "official app later and it gets its own new token, this one stops working."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmNewToken = false; onRefresh(true) }) { Text("Get new token") }
+            },
+            dismissButton = { TextButton(onClick = { confirmNewToken = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (confirmLogout) {
+        AlertDialog(
+            onDismissRequest = { confirmLogout = false },
+            title = { Text("Log out?") },
+            text = {
+                Text(
+                    "This deletes the session, saved password and QR token from this phone. " +
+                        "You will need your password to log in again, and logging in fetches a new " +
+                        "QR token, which stops the official app's code from working."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { confirmLogout = false; onLogout() }) { Text("Log out") }
+            },
+            dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("Cancel") } },
+        )
     }
 }

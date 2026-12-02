@@ -23,6 +23,16 @@ object QrCode {
     fun payload(gestixiId: String, token: String, nowMs: Long): String =
         "$gestixiId-${sha256Hex(SALT + token + boundary(nowMs) + SALT)}-arkose+"
 
+    /** Stands in for the rotating hash when no usable QR token is held. */
+    val ZERO_HASH = "0".repeat(64)
+
+    /**
+     * Placeholder shown when there is no QR token, mirroring the official app's zeroed
+     * code. It never opens the turnstile. Exact format of the official placeholder not
+     * verified: `{gestixiId or "null"}-000…000-arkose+`.
+     */
+    fun zeroPayload(gestixiId: String?): String = "${gestixiId ?: "null"}-$ZERO_HASH-arkose+"
+
     fun render(content: String, sizePx: Int = 720): Bitmap {
         val matrix = QRCodeWriter().encode(
             content, BarcodeFormat.QR_CODE, sizePx, sizePx,

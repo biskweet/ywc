@@ -15,9 +15,13 @@ data class UiState(
     val loggedIn: Boolean = false,
     val email: String? = null,
     val credentials: QrCredentials? = null,
+    /** Known even without a usable token; used for the zeroed placeholder QR. */
+    val gestixiId: String? = null,
     val clockOffsetMs: Long = 0,
     val busy: Boolean = false,
     val error: String? = null,
+    /** What the last sync did, in plain words (shown under the buttons). */
+    val info: String? = null,
     val lastSyncMs: Long = 0,
 )
 
@@ -29,13 +33,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private var syncLoop: Job? = null
 
-    private fun snapshot(busy: Boolean = false, error: String? = null) = UiState(
+    private fun snapshot(busy: Boolean = false, error: String? = null, info: String? = null) = UiState(
         loggedIn = repo.isLoggedIn,
         email = repo.email,
         credentials = repo.credentials,
+        gestixiId = repo.gestixiId,
         clockOffsetMs = repo.clockOffsetMs,
         busy = busy,
         error = error,
+        info = info,
         lastSyncMs = repo.lastSyncMs,
     )
 
@@ -43,10 +49,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, error = null) }
         viewModelScope.launch {
-            val error = runCatching { repo.login(email.trim(), password) }
-                .exceptionOrNull()?.let { describe(it) }
+            val r = runCatching { repo.login(email.trim(), password) }
+            val error = r.exceptionOrNull()?.let { describe(it) }
             if (error != null) repo.logout(keepEmail = true)
-            _state.value = snapshot(error = error)
+            _state.value = snapshot(error = error, info = r.getOrNull())
             if (error == null) onForeground()
         }
     }
@@ -89,10 +95,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun doSync(forceNew: Boolean): Boolean {
-        _state.update { it.copy(busy = true, error = null) }
-        val e = runCatching { repo.sync(forceNew) }.exceptionOrNull()
+        _state.update { it.copy(busy = true, error = null, info = null) }
+        val r = runCatching { repo.sync(forceNew) }
+        val e = r.exceptionOrNull()
         if (e is ReauthRequiredException) repo.logout(keepEmail = true)
-        _state.value = snapshot(error = e?.let { describe(it) })
+        _state.value = snapshot(error = e?.let { describe(it) }, info = r.getOrNull())
         return e == null
     }
 
