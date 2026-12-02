@@ -1,0 +1,23 @@
+# Android build toolchain: JDK 17, Gradle, Android SDK. Used by build.sh.
+FROM docker.io/library/eclipse-temurin:17-jdk
+
+ARG GRADLE_VERSION=8.11.1
+ARG CMDLINE_TOOLS=11076708
+ENV ANDROID_HOME=/opt/android-sdk \
+    GRADLE_USER_HOME=/gradle-cache
+ENV PATH=/opt/gradle/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH
+
+RUN apt-get update && apt-get install -y --no-install-recommends unzip wget usbutils \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN wget -q https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip -O /tmp/g.zip \
+ && unzip -q /tmp/g.zip -d /opt && mv /opt/gradle-${GRADLE_VERSION} /opt/gradle && rm /tmp/g.zip
+
+RUN mkdir -p $ANDROID_HOME/cmdline-tools \
+ && wget -q https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_TOOLS}_latest.zip -O /tmp/c.zip \
+ && unzip -q /tmp/c.zip -d $ANDROID_HOME/cmdline-tools && mv $ANDROID_HOME/cmdline-tools/cmdline-tools $ANDROID_HOME/cmdline-tools/latest \
+ && rm /tmp/c.zip \
+ && yes | sdkmanager --licenses >/dev/null \
+ && sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" >/dev/null
+
+WORKDIR /src
