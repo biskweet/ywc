@@ -44,7 +44,7 @@ All under `android/app/src/main/java/fr/ywc/app/`:
 | `DdpClient.kt` | One WebSocket = one `DdpClient`. Connect handshake, ping/pong, `call(method, vararg params)` returning the Meteor `result`. Also **captures the auto-published `users` collection** so the repo can read the logged-in user's profile (`awaitUserDoc`). |
 | `ArkoseRepository.kt` | All backend logic + encrypted persistence. Login, resume-token rotation, QR token acquisition/rotation, clock sync. The only stateful/secret-holding class. `login`/`sync` return a one-line, user-facing description of what happened (server `status` values translated by `describeStatus`). |
 | `MainViewModel.kt` | `UiState` + the foreground sync loop. Owns *when* syncs happen; delegates *what* to the repo. Puts the repo's outcome message in `UiState.info`. |
-| `MainActivity.kt` | Compose UI: login screen and QR screen. Drives the 200 ms countdown tick and max-brightness/keep-screen-on while the QR is shown. The QR screen shows the last sync outcome and time, a collapsible help text for the buttons, and confirmation dialogs for "New token" and "Log out". |
+| `MainActivity.kt` | Compose UI: login screen and QR screen. The QR is hidden behind a "Show QR code" button and hidden again when the app is stopped; `QrPanel` (composed only while shown) owns the per-frame countdown tick and max-brightness/keep-screen-on. The QR screen shows the last sync outcome and time, a collapsible help text for the buttons, and confirmation dialogs for "New token" and "Log out". |
 
 `android/app/src/test/.../QrCodeTest.kt` checks `boundary`/`payload` against reference
 values computed independently (Python `hashlib`). Keep these green — they're the guard on

@@ -25,6 +25,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -41,6 +42,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -50,8 +52,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
 
@@ -132,24 +135,23 @@ private fun LoginScreen(state: UiState, onLogin: (String, String) -> Unit) {
     }
 }
 
+/**
+ * The code itself, its countdown and the bright-screen mode. Only composed while the user
+ * has asked to see the code, so brightness and per-frame redraws stop when it's hidden.
+ */
 @Composable
-private fun QrScreen(
-    state: UiState,
-    onRefresh: (forceNewQrToken: Boolean) -> Unit,
-    onLogout: () -> Unit,
-) {
+private fun QrPanel(state: UiState) {
     val activity = androidx.compose.ui.platform.LocalContext.current as? MainActivity
     DisposableEffect(Unit) {
         activity?.setScanMode(true)
         onDispose { activity?.setScanMode(false) }
     }
 
-    // Server-corrected clock, ticking a few times per second for the countdown.
+    // Server-corrected clock, updated every frame so the countdown bar shrinks smoothly.
     var now by remember { mutableLongStateOf(System.currentTimeMillis() + state.clockOffsetMs) }
     LaunchedEffect(state.clockOffsetMs) {
         while (true) {
-            now = System.currentTimeMillis() + state.clockOffsetMs
-            delay(200)
+            withFrameMillis { now = System.currentTimeMillis() + state.clockOffsetMs }
         }
     }
     val boundary = QrCode.boundary(now)
@@ -162,6 +164,43 @@ private fun QrScreen(
         QrCode.render(content).asImageBitmap()
     }
     val msLeft = (boundary * 1000 - now).coerceIn(0, QrCode.WINDOW_MS)
+    val small = MaterialTheme.typography.bodySmall
+
+    Image(
+        bitmap = bitmap,
+        contentDescription = if (creds != null) "Gym entry QR code" else "Placeholder QR code (no token)",
+        filterQuality = FilterQuality.None,
+        modifier = Modifier.fillMaxWidth().aspectRatio(1f).background(Color.White).padding(12.dp),
+    )
+    Spacer(Modifier.height(12.dp))
+    if (creds != null) {
+        LinearProgressIndicator(
+            progress = { msLeft.toFloat() / QrCode.WINDOW_MS },
+            modifier = Modifier.fillMaxWidth(),
+            // No gap/stop dot: a plain bar reads better as a shrinking timer.
+            gapSize = 0.dp,
+            drawStopIndicator = {},
+        )
+        Text("New code in ${(msLeft + 999) / 1000} s", style = small)
+    } else {
+        Text(
+            if (state.busy) "Fetching your QR token…"
+            else "No QR token: this placeholder code will not open the turnstile. Press Sync to try again.",
+            style = small, textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun QrScreen(
+    state: UiState,
+    onRefresh: (forceNewQrToken: Boolean) -> Unit,
+    onLogout: () -> Unit,
+) {
+    // The code is hidden until asked for, and hidden again whenever the app leaves the screen.
+    var showQr by remember { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { showQr = false }
+    val creds = state.credentials
 
     var confirmNewToken by remember { mutableStateOf(false) }
     var confirmLogout by remember { mutableStateOf(false) }
@@ -175,25 +214,24 @@ private fun QrScreen(
     ) {
         Text(state.email ?: "", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(16.dp))
-        Image(
-            bitmap = bitmap,
-            contentDescription = if (creds != null) "Gym entry QR code" else "Placeholder QR code (no token)",
-            filterQuality = FilterQuality.None,
-            modifier = Modifier.fillMaxWidth().aspectRatio(1f).background(Color.White).padding(12.dp),
-        )
-        Spacer(Modifier.height(12.dp))
-        if (creds != null) {
-            LinearProgressIndicator(
-                progress = { msLeft.toFloat() / QrCode.WINDOW_MS },
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text("New code in ${(msLeft + 999) / 1000} s", style = small)
+        if (showQr) {
+            QrPanel(state)
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = { showQr = false }, modifier = Modifier.fillMaxWidth()) {
+                Text("Hide QR code")
+            }
         } else {
-            Text(
-                if (state.busy) "Fetching your QR token…"
-                else "No QR token: this placeholder code will not open the turnstile. Press Sync to try again.",
-                style = small, textAlign = TextAlign.Center,
-            )
+            Button(
+                onClick = { showQr = true },
+                modifier = Modifier.fillMaxWidth().height(64.dp),
+            ) { Text("Show QR code", style = MaterialTheme.typography.titleMedium) }
+            if (creds == null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (state.busy) "Fetching your QR token…" else "No QR token yet: press Sync.",
+                    style = small, textAlign = TextAlign.Center,
+                )
+            }
         }
         Spacer(Modifier.height(16.dp))
         if (state.busy) Text("Syncing…", style = small)
